@@ -1,5 +1,6 @@
 # file name: 05_flask_control_2.py
-# [4교시] 스마트폰 조종 + AI 안전 보조 (초음파 / YOLO가 위험을 감지하면 전진 차단)
+# [4교시] 스마트폰 조종 + AI 안전 보조
+#   전방 초음파 / YOLO가 위험을 감지하면 전진 차단, 후방 초음파가 위험을 감지하면 후진 차단
 
 import socket
 import threading
@@ -18,7 +19,8 @@ import motor_module as rover
 DRIVE_SPEED = 0.5           # 전진/후진 기본 속도 (0.0 ~ 1.0, 화면 슬라이더로도 조절 가능)
 TURN_SPEED = 0.5            # 제자리 회전 속도 (0.0 ~ 1.0)
 HORN_NOTE = 'A4'            # 경적 소리 음계 (A3 ~ A5 사이)
-STOP_DISTANCE = 0.2         # 이 거리 안에 장애물이 있으면 전진 차단 (단위: m, 0.2 = 20cm)
+FRONT_STOP_DISTANCE = 0.2   # 앞쪽 이 거리 안에 장애물이 있으면 전진 차단 (단위: m, 0.2 = 20cm)
+REAR_STOP_DISTANCE = 0.15   # 뒤쪽 이 거리 안에 장애물이 있으면 후진 차단 (단위: m, 0.15 = 15cm)
 STOP_OBJECT = 'stop sign'   # 화면에 보이면 전진 차단할 AI 인식 대상 (예: 'stop sign', 'cup', 'bottle')
                             # ※ 'person'으로 하면 주변 친구들이 화면에 잡혀 계속 차단될 수 있어요
 CONFIDENCE = 0.5            # 인식 확신도 기준 (0.3 ~ 0.8)
@@ -29,8 +31,10 @@ WATCHDOG_TIMEOUT = 0.5      # 이 시간(초) 동안 명령이 없으면 자동 
 
 app = Flask(__name__)
 cam = Picamera2()
-ultra_sensor = DistanceSensor(echo=PIN['ultra_echo'], trigger=PIN['ultra_trigger'],
+front_sensor = DistanceSensor(echo=PIN['front_echo'], trigger=PIN['front_trigger'],
                               max_distance=MAX_DISTANCE)
+rear_sensor = DistanceSensor(echo=PIN['rear_echo'], trigger=PIN['rear_trigger'],
+                             max_distance=MAX_DISTANCE)
 led1 = LED(PIN['led1'])
 bz = TonalBuzzer(PIN['buzzer'])
 
@@ -39,7 +43,8 @@ moving = None               # 현재 이동 명령 ('forward', 'backward', 'left
 horn_on = False
 last_move_time = 0.0
 last_horn_time = 0.0
-distance = MAX_DISTANCE     # 초음파 거리 (m)
+front_distance = MAX_DISTANCE   # 전방 초음파 거리 (m)
+rear_distance = MAX_DISTANCE    # 후방 초음파 거리 (m)
 object_detected = False     # STOP_OBJECT 인식 여부
 latest_jpeg = None          # 웹으로 보낼 최신 영상 (YOLO 박스 포함)
 frame_lock = threading.Lock()
@@ -55,9 +60,14 @@ def get_ip():
     finally:
         s.close()
 
-# 위험 판단 : 초음파 근접 장애물 또는 AI 정지 대상 인식
-def is_danger():
-    return distance <= STOP_DISTANCE or object_detected
+# 전방 위험 판단 : 전방 초음파 근접 장애물 또는 AI 정지 대상 인식 -> 전진 차단
+def is_front_danger():
+    return front_distance <= FRONT_STOP_DISTANCE or object_detected
+
+# 후방 위험 판단 : 후방 초음파 근접 장애물 -> 후진 차단
+# (카메라는 앞만 보기 때문에 뒤쪽은 초음파만 사용)
+def is_rear_danger():
+    return rear_distance <= REAR_STOP_DISTANCE
 
 # [인지 스레드 1] 카메라 + YOLO : 정지 대상 인식 및 웹 영상 준비
 def vision_loop(model):
@@ -74,19 +84,25 @@ def vision_loop(model):
             latest_jpeg = buffer.tobytes()
         object_detected = found
 
-# [인지 + 판단 스레드 2] 초음파 감시 + 워치독 : 위험하면 전진 중인 로버를 즉시 정지
+# [인지 + 판단 스레드 2] 전후방 초음파 감시 + 워치독 : 가는 방향이 위험하면 로버를 즉시 정지
 def safety_loop():
-    global distance, moving, horn_on
+    global front_distance, rear_distance, moving, horn_on
     while True:
-        distance = ultra_sensor.distance
-        danger = is_danger()
-        led1.value = danger     # 위험하면 LED 켜기
+        front_distance = front_sensor.distance
+        rear_distance = rear_sensor.distance
+        front_danger = is_front_danger()
+        rear_danger = is_rear_danger()
+        led1.value = front_danger or rear_danger    # 앞이나 뒤가 위험하면 LED 켜기
 
         now = time.time()
-        if moving == 'forward' and danger:
+        if moving == 'forward' and front_danger:
             rover.move_stop()
             moving = None
-            print(f'[AI 안전 보조] 전진 차단! (거리: {distance:.2f} m, {STOP_OBJECT}: {object_detected})')
+            print(f'[AI 안전 보조] 전진 차단! (전방: {front_distance:.2f} m, {STOP_OBJECT}: {object_detected})')
+        if moving == 'backward' and rear_danger:
+            rover.move_stop()
+            moving = None
+            print(f'[AI 안전 보조] 후진 차단! (후방: {rear_distance:.2f} m)')
         if moving and now - last_move_time > WATCHDOG_TIMEOUT:
             rover.move_stop()
             moving = None
@@ -119,7 +135,9 @@ def video_feed():
 @app.route('/status')
 def status():
     # 화면 상단 상태 표시줄용 데이터
-    return jsonify(distance=round(distance, 2), detected=object_detected, danger=is_danger())
+    return jsonify(front=round(front_distance, 2), rear=round(rear_distance, 2),
+                   detected=object_detected,
+                   front_danger=is_front_danger(), rear_danger=is_rear_danger())
 
 @app.route('/action/<cmd>')
 def action(cmd):
@@ -129,13 +147,18 @@ def action(cmd):
     speed = max(0.0, min(speed, 1.0))
 
     if cmd == 'forward':
-        if is_danger():
-            # AI 안전 보조 : 위험할 때는 전진 명령 무시 (후진/회전으로 빠져나오기)
+        if is_front_danger():
+            # AI 안전 보조 : 앞이 위험할 때는 전진 명령 무시 (후진/회전으로 빠져나오기)
             rover.move_stop()
             moving = None
             return 'BLOCKED'
         rover.move_forward(speed)
     elif cmd == 'backward':
+        if is_rear_danger():
+            # AI 안전 보조 : 뒤가 위험할 때는 후진 명령 무시 (전진/회전으로 빠져나오기)
+            rover.move_stop()
+            moving = None
+            return 'BLOCKED'
         rover.move_backward(speed)
     elif cmd == 'left':
         rover.move_turn_left(TURN_SPEED)
@@ -194,7 +217,8 @@ def main():
         rover.cleanup_motor()
         bz.stop()
         led1.off()
-        ultra_sensor.close()
+        front_sensor.close()
+        rear_sensor.close()
         cam.stop()
         print('Hardware resources safely released.')
 
