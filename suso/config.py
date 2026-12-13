@@ -5,8 +5,10 @@
 PIN = {
     'led1': 16,
     'buzzer': 25,
-    'ultra_echo': 12,
-    'ultra_trigger': 13,
+    'front_echo': 12,       # 전방 초음파 echo
+    'front_trigger': 13,    # 전방 초음파 trigger
+    'rear_echo': 17,        # 후방 초음파 echo
+    'rear_trigger': 4,      # 후방 초음파 trigger
     'motor1': (26, 19),     # 오른쪽 앞 바퀴
     'motor2': (20, 21),     # 오른쪽 뒤 바퀴
     'motor3': (22, 27),     # 왼쪽 앞 바퀴
@@ -19,7 +21,7 @@ PIN = {
 #      → 오른쪽(motor1, motor2)과 왼쪽(motor3, motor4) 배선이 바뀐 것입니다.
 #        motor1 <-> motor3, motor2 <-> motor4 의 핀 값을 통째로 서로 바꾸세요.
 
-# ultrasonic sensor
+# ultrasonic sensor (전방 / 후방 2개)
 MAX_DISTANCE = 1.0          # 초음파 최대 측정 거리 (m)
 
 # camera

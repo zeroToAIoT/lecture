@@ -1,5 +1,5 @@
 # file name: 06_ai_rover_drive.py
-# [4교시 시범] 피지컬 AI 통합 자율주행 : YOLO 긴급 정지 + 초음파 장애물 회피
+# [4교시 시범] 피지컬 AI 통합 자율주행 : YOLO 긴급 정지 + 전후방 초음파 장애물 회피
 
 import time
 import threading
@@ -16,15 +16,19 @@ import motor_module as rover
 DRIVE_SPEED = 0.4           # 기본 주행 속도 (0.0 ~ 1.0)
 TURN_SPEED = 0.5            # 장애물 회피 회전 속도 (0.0 ~ 1.0)
 TURN_TIME = 0.4             # 회피 회전 시간 (초)
-STOP_DISTANCE = 0.25        # 초음파 회피 작동 거리 (단위: m, 0.25 = 25cm)
+BACK_TIME = 0.3             # 회피 전 살짝 후진하는 시간 (초)
+FRONT_STOP_DISTANCE = 0.25  # 전방 초음파 회피 작동 거리 (단위: m, 0.25 = 25cm)
+REAR_STOP_DISTANCE = 0.15   # 후방에 이 거리 안에 장애물이 있으면 후진하지 않음 (단위: m)
 STOP_OBJECT = 'stop sign'   # 발견 시 즉시 정지할 AI 인식 대상 (예: 'stop sign', 'cup', 'bottle')
                             # ※ 'person'으로 하면 주변 친구들이 화면에 잡혀 계속 멈출 수 있어요
 CONFIDENCE = 0.5            # 인식 확신도 기준 (0.3 ~ 0.8)
 SHOW_WINDOW = True          # 카메라 화면 표시 여부 (화면 없이 SSH로 실행하면 False)
 # ==========================================================
 
-ultra_sensor = DistanceSensor(echo=PIN['ultra_echo'], trigger=PIN['ultra_trigger'],
+front_sensor = DistanceSensor(echo=PIN['front_echo'], trigger=PIN['front_trigger'],
                               max_distance=MAX_DISTANCE)
+rear_sensor = DistanceSensor(echo=PIN['rear_echo'], trigger=PIN['rear_trigger'],
+                             max_distance=MAX_DISTANCE)
 led1 = LED(PIN['led1'])
 bz = TonalBuzzer(PIN['buzzer'])
 
@@ -66,8 +70,9 @@ def main():
 
     try:
         while True:
-            # [인지] 초음파 거리 (AI 인식 결과 ai_stop은 vision_loop가 계속 갱신)
-            distance = ultra_sensor.distance   # 단위: m
+            # [인지] 전후방 초음파 거리 (AI 인식 결과 ai_stop은 vision_loop가 계속 갱신)
+            front = front_sensor.distance   # 전방 거리 (단위: m)
+            rear = rear_sensor.distance     # 후방 거리 (단위: m)
 
             # [판단 + 제어] 우선순위: AI 정지 > 초음파 회피 > 전진
             if ai_stop:
@@ -76,11 +81,17 @@ def main():
                 led1.on()
                 bz.play('E5')
                 print(f'[AI 정지] {STOP_OBJECT} 감지됨!          ', end='\r')
-            elif distance <= STOP_DISTANCE:
-                # 2순위: 초음파 근접 장애물 감지 -> 제자리 우회전 회피
+            elif front <= FRONT_STOP_DISTANCE:
+                # 2순위: 전방 근접 장애물 감지 -> (뒤가 비어 있으면) 살짝 후진 후 제자리 우회전 회피
                 bz.stop()
                 led1.on()
-                print(f'[장애물 회피] 전방 {distance:.2f} m -> 우회전', end='\r')
+                if rear > REAR_STOP_DISTANCE:
+                    print(f'[장애물 회피] 전방 {front:.2f} m -> 후진 후 우회전  ', end='\r')
+                    rover.move_backward(DRIVE_SPEED)
+                    time.sleep(BACK_TIME)
+                else:
+                    # 뒤도 막혀 있으면 후진하지 않고 바로 회전
+                    print(f'[장애물 회피] 앞뒤 모두 막힘 (후방 {rear:.2f} m) -> 우회전', end='\r')
                 rover.move_turn_right(TURN_SPEED)
                 time.sleep(TURN_TIME)
                 rover.move_stop()
@@ -108,7 +119,8 @@ def main():
         rover.cleanup_motor()
         led1.off()
         bz.stop()
-        ultra_sensor.close()
+        front_sensor.close()
+        rear_sensor.close()
         cam.stop()
         cv2.destroyAllWindows()
         print('Resources released safely.')

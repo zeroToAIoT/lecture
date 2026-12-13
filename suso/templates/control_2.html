@@ -54,7 +54,7 @@
         <button class="hold" data-cmd="left">◀</button>
         <button class="stop" onclick="send('stop')">정지</button>
         <button class="hold" data-cmd="right">▶</button>
-        <div></div><button class="hold" data-cmd="backward">▼</button><div></div>
+        <div></div><button id="backwardBtn" class="hold" data-cmd="backward">▼</button><div></div>
     </div>
 
     <!-- 경적 -->
@@ -67,6 +67,7 @@
         const speedValue = document.getElementById('speedValue');
         const statusBox = document.getElementById('status');
         const forwardBtn = document.getElementById('forwardBtn');
+        const backwardBtn = document.getElementById('backwardBtn');
         speedInput.oninput = () => speedValue.textContent = speedInput.value;
 
         // 서버로 명령을 보내는 함수
@@ -102,17 +103,19 @@
             btn.addEventListener('pointercancel', release);
         });
 
-        // 0.3초마다 센서 / AI 상태를 받아와 화면에 표시
+        // 0.3초마다 전후방 센서 / AI 상태를 받아와 화면에 표시
         function updateStatus() {
             fetch('/status')
                 .then(res => res.json())
                 .then(s => {
-                    let text = '📏 거리 ' + s.distance.toFixed(2) + ' m';
+                    let text = '📏 앞 ' + s.front.toFixed(2) + ' m  /  뒤 ' + s.rear.toFixed(2) + ' m';
                     if (s.detected) text += '  |  👀 {{ target }} 인식!';
-                    if (s.danger) text = '⚠️ 전진 차단!  ' + text;
+                    if (s.rear_danger) text = '⚠️ 후진 차단!  ' + text;
+                    if (s.front_danger) text = '⚠️ 전진 차단!  ' + text;
                     statusBox.textContent = text;
-                    statusBox.classList.toggle('danger', s.danger);
-                    forwardBtn.classList.toggle('blocked', s.danger);
+                    statusBox.classList.toggle('danger', s.front_danger || s.rear_danger);
+                    forwardBtn.classList.toggle('blocked', s.front_danger);
+                    backwardBtn.classList.toggle('blocked', s.rear_danger);
                 })
                 .catch(() => statusBox.textContent = '연결 끊김 - 라즈베리파이를 확인하세요');
         }
